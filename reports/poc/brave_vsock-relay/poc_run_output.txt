@@ -1,0 +1,31 @@
+Local, isolated PoC run (no network contact with any live target).
+Rust 1.97.0 / cargo 1.97.0, bytes 1.12.2 (semantics identical to the
+1.6-1.11 range used by brave/vsock-relay's Cargo.toml for the
+BufMut::chunk_mut()/reserve() auto-grow behavior being tested),
+tokio 1.54.1.
+
+Command: cargo run --release
+(source: reports/poc/brave_vsock-relay/unbounded_buffer_growth_poc.rs)
+
+Output:
+initial capacity = 8192
+bytes buffered = 458752
+final capacity = 524288
+CONFIRMED: buffer grew from configured cap 8192 to 524288 bytes (64x)
+with destination side never draining it -- buffer_size is only an
+initial allocation hint, not an upper bound.
+
+Interpretation:
+RelayTask::new() allocates src_rx_bytes/dest_rx_bytes with
+BytesMut::with_capacity(buffer_size) (buffer_size defaults to 8192,
+CLI flag --buffer-size). RelayTask::run() fills these via
+tokio::io::AsyncReadExt::read_buf() and drains them via
+tokio::io::AsyncWriteExt::write_buf(), exactly as reproduced in this
+PoC. write_buf() performs a single, possibly-partial write per call;
+read_buf() is free to append (and BytesMut auto-reserves/grows) on
+every loop iteration regardless of how much unwritten data still sits
+in the buffer. This PoC proves the configured buffer_size is not an
+upper bound: with a producer that is merely faster/larger than the
+consumer drains per iteration, the buffer keeps growing past the
+configured size, unboundedly, for the lifetime of that single
+connection.
