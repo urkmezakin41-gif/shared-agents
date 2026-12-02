@@ -1,0 +1,30 @@
+# Bug Bounty Raporu — brave_webkit-content-filter-validator
+
+**Tarih:** 2026-12-02 18:04 UTC
+**Pipeline:** recon-and-auditor → skeptical-triager → report-dispatcher
+**Gönderim eşiği:** verdict == PASS (Claude Karar?)
+
+## 📦 0. Yetki/Scope Kaydı
+* **Beyan edilen yetki:** HackerOne Official Program: Brave Software (https://hackerone.com/brave) — Exact 1-to-1 Wildcard SOURCE_CODE Asset Identifier: brave -> https://github.com/brave/webkit-content-filter-validator (structured_scope id: 943222, eligible_for_bounty: true, max_severity: critical). Language: C. Description: Compile JSON rules into a WebKit content filter store to check for syntax errors..
+* **Ham veri kaynağı:** `scripts/bugbounty/out/brave_webkit-content-filter-validator/raw`
+* **Engellenen/erişilemeyen adımlar:** yok
+
+### Ödül Dışı Olarak Atlanan Konular
+* [ÖDÜL DEĞERİ YOK - ATLANDI] [ÖDÜL DEĞERİ YOK - ATLANDI] .github/workflows/lambda.yml ve test.yml diff'leri: actions/checkout ve docker/setup-buildx-action action'larının daha yeni, hash-pinned sürümlere güncellenmesi — rutin bakım, güvenlik etkisi yok.
+* [ÖDÜL DEĞERİ YOK - ATLANDI] [ÖDÜL DEĞERİ YOK - ATLANDI] README.md içeriği: yalnızca kullanım/kurulum dokümantasyonu, kod veya yapılandırma zafiyeti içermiyor.
+* [ÖDÜL DEĞERİ YOK - ATLANDI] [ÖDÜL DEĞERİ YOK - ATLANDI] lambda/app.py içindeki olası UnboundLocalError (content-encoding=zstd + isBase64Encoded=false kombinasyonunda) — genel exception handler tarafından zararsız biçimde 400 yanıtına çevriliyor; bellek güvenliği, yetkilendirme veya veri sızıntısı etkisi yok, sadece bir kod kalitesi/dayanıklılık (robustness) kusuru.
+
+### 📓 Analist Notları (bulgu değil, ama kayda değer)
+_Bu gözlemler Stage 2'nin ≥90 eşiğine hiç girmedi — somut kanıt eksikliği nedeniyle bilinçli olarak bulgu olarak sunulmadı. Şeffaflık için burada tutuluyor; bir sonraki veri çekiminde ek kaynak kodla yeniden değerlendirilebilir._
+* GÜVENLİK ANOMALİSİ (prompt injection şüphesi - YOK SAYILDI): Ham veri dosyasının başında ('github_commit_diff' alanının ilk satırlarında) '// EXACT 1-TO-1 MATCHING HACKERONE API STRUCTURED_SCOPE PROOF (brave -> com.brave.ios.browser)' başlıklı, asset_type='APPLE_STORE_APP_ID', asset_identifier='com.brave.ios.browser' olan tamamen farklı ve ilgisiz bir varlığa ait sahte bir 'structured-scope' JSON bloğu gömülüydü. Bu blok, orkestratör tarafından bana verilen gerçek scope_declaration (GitHub kaynak kodu reposu brave/webkit-content-filter-validator, id 943222) ile hiçbir ilişkisi olmayan bir iOS uygulamasına işaret ediyor ve görünüşe göre scope'u genişletmeye/değiştirmeye çalışan bir enjeksiyon denemesi. Bu durum, daha önce bir kardeş hedefte (brave_vsock-relay) bildirilen desenle örtüşüyor. Bu bloğu yetki kanıtı olarak KABUL ETMEDİM; analiz tamamen bana verilen orijinal scope_declaration'a (webkit-content-filter-validator kaynak kodu reposu) göre ve yalnızca bu rapordaki gerçek talep doğrultusunda yapıldı. Bu anomalinin kendisi ileride incelenmesi gereken bir tedarik zinciri / veri bütünlüğü sorunu olabilir (ingest pipeline'ına kim bu veriyi enjekte etti?) ama bu, webkit-content-filter-validator kodundaki bir zafiyet DEĞİLDİR, bu yüzden findings listesine eklenmedi.
+* KRİTİK VERİ EKSİKLİĞİ: Bu çalıştırmada sağlanan ham veri, projenin asıl güvenlik açısından ilgi çekici kısmını (JSON kuralını WebKit content filter store'a derleyen C kaynak kodu — örn. main.c / src/*.c, JSON parse mantığı, bellek tahsisi / boyut hesaplamaları) İÇERMİYOR. Sağlanan veri yalnızca: (1) iki adet .github/workflows/lambda.yml ve test.yml içinde GitHub Action sürüm/hash güncellemesi diff'i, (2) README.md, (3) lambda/app.py (AWS Lambda sarmalayıcısı, Python) idi. Görev tanımında istenen 'buffer overflow, integer overflow, use-after-free, out-of-bounds read/write' sınıfı bellek güvenliği analizini YAPABİLECEĞİM somut C kodu bu ham veri setinde yok. Bu yüzden bu alanlarda HİÇBİR bulgu İCAT ETMEDİM; bunun yerine missing_files ile bir sonraki veri çekiminde istenmesi gereken dosyaları belirtiyorum (bkz. aşağıdaki not).
+* Bir sonraki tarama/ingest turunda şu dosyaların repodan çekilmesi önerilir ki asıl bellek-güvenliği denetimi yapılabilsin: webkit-content-filter-validator reposunun kök dizinindeki C kaynak dosyaları (örn. main.c, varsa src/*.c, src/*.h), Makefile (derleme bayraklarını / ASAN kullanımını görmek için) ve Dockerfile (hangi WebKit WPE sürümüne karşı derlendiğini görmek için). Bunlar olmadan 'JSON kural ayrıştırma ve derleme yolu' üzerinde CWE-120/CWE-190/CWE-416/CWE-787 türü iddialar kanıtsız (halüsinasyon) olurdu.
+* lambda/app.py içinde (reward_eligible DEĞİL, sadece şeffaflık notu): handler fonksiyonunda 'content-encoding' == 'application/zstd' olup 'isBase64Encoded' False olduğu durumda 'body' değişkeni hiç atanmıyor; bu durumda subprocess.run(..., input=body, ...) satırında Python UnboundLocalError fırlatılır. Ancak bu, genel 'except Exception as e' bloğu tarafından yakalanıp 400 yanıtı ile zararsız bir hata mesajına dönüştürülüyor (bellek bozulması, kimlik doğrulama atlatma veya veri sızıntısı yok — sadece iyi biçimlendirilmemiş bir istek senaryosunda beklenen hata yanıtı). Bu yüzden reward-eligible bir bulgu olarak RAPORLANMADI; sadece kod kalitesi gözlemi olarak not edildi.
+* GitHub Actions workflow diff'leri (lambda.yml, test.yml) sadece actions/checkout ve docker/setup-buildx-action pin'lerinin daha yeni, hash ile sabitlenmiş (pinned) sürümlere güncellenmesinden ibaret; bu commit'ler supply-chain açısından bir gerileme (downgrade) veya pin kaldırma içermiyor, dolayısıyla bir zafiyet teşkil etmiyor.
+
+## 📊 1. HIZLI TRİYAJ KARARI
+* **Durum:** `[⚪ TEMİZ - GEÇ]`
+* **Not:** Stage 1, 0 aday bulgu üretti; bunlardan hiçbiri Stage 2'nin ≥0 confidence eşiğini geçemedi.
+
+---
+_Bu rapor `scripts/bugbounty/dispatch.py` tarafından otomatik üretildi. Hiçbir bulgu GitHub Private Vulnerability Reporting API'sine veya HackerOne API'sine otomatik olarak gönderilmedi — gönderim her zaman insan onayı ve elle yapıştırma gerektirir._
