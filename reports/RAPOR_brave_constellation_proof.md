@@ -1,0 +1,110 @@
+# Bug Bounty Raporu — brave_constellation_proof
+
+**Tarih:** 2026-12-04 05:51 UTC
+**Pipeline:** recon-and-auditor → skeptical-triager → report-dispatcher
+**Gönderim eşiği:** verdict == PASS (Claude Karar?)
+
+## 📦 0. Yetki/Scope Kaydı
+* **Beyan edilen yetki:** Auto-Fetched Missing Proof Files for brave_constellation Hypothesis Verification
+* **Ham veri kaynağı:** `scripts/bugbounty/out/brave_constellation_proof/raw`
+* **Engellenen/erişilemeyen adımlar:** yok
+
+### 📓 Analist Notları (bulgu değil, ama kayda değer)
+_Bu gözlemler Stage 2'nin ≥90 eşiğine hiç girmedi — somut kanıt eksikliği nedeniyle bilinçli olarak bulgu olarak sunulmadı. Şeffaflık için burada tutuluyor; bir sonraki veri çekiminde ek kaynak kodla yeniden değerlendirilebilir._
+* Bu hedefin ham verisi (ingested_incoming_2026-12-04T07-55-48_brave_constellation_proof.json) kendisi, hipotezi doğrulamak için gerekli OLMAYAN iki dosya içeriyor: src/format.rs ve src/randomness.rs. Her ikisi de brave_constellation (önceki) hedefin ham verisinde ('ingested_incoming_2026-12-04T07-36-39_brave_constellation.json') BİREBİR aynı şekilde ZATEN mevcuttu (F1/F2 bulgularının evidence_source_file'ı olarak kullanılmıştı). Yani bu 'auto-fetched missing proof' teslimatı, iddia edilenin aksine, src/internal.rs'deki recover_partial_measurements/decrypt_next_layer hipotezini doğrulamak için YENİ hiçbir şey sağlamıyor — tam olarak kullanıcı talimatındaki 'sadece format.rs tekrarı, yeni bir şey yok' senaryosu gerçekleşti.
+* Ancak dikkatlice kontrol ettiğimde, asıl ihtiyaç duyulan kanıt (src/internal.rs'in TAM içeriği — decrypt_next_layer, SerializableMessage, recover_partial_measurements fonksiyonları) zaten brave_constellation hedefinin ORİJİNAL ham verisinde mevcuttu (aynı dosyada, 'FULL FILE: .../src/internal.rs' bölümü) — Stage 1'in önceki çalıştırmasında bu dosya okunmuş ama analist notunda sadece 'ek PoC yazmaya çalıştım ama ... bu oturumun kapsamında ekstra postcard-layout mühendisliği gerektiriyor' denilerek kanıtlanmadan bırakılmıştı. Kullanıcı talimatı açıkça 'brave/constellation deposunu yerel/çevrimdışı olarak klonlayıp cargo test çalıştırabilirsin (önceki çalıştırmada yapıldığı gibi)' iznini verdiği için, bu izni kullanarak depoyu yerel/çevrimdışı bir sandbox'a klonladım (git clone, HEAD = 5812bad6a7dd871f8f83d3bfb29bb477831a3d85, brave_constellation'daki ile AYNI commit) ve hipotezi doğrudan kanıtladım. Bu, hiçbir canlı Brave sistemine istek göndermeden yapılan statik/yerel bir doğrulamadır (normal 'cargo fetch' bağımlılık indirmesi dışında ağ erişimi yok; cargo fetch crates.io'dan genel/herkese açık paketleri indirir, Brave altyapısına değil).
+* Yerel klonda ayrıca sta-rs 0.3.3 bağımlılığının gerçek kaynağını (cargo registry cache: ~/.cargo/registry/src/.../sta-rs-0.3.3/src/lib.rs) okudum: `Ciphertext::decrypt(&self, enc_key_buf: &[u8], label: &str) -> Vec<u8>` imzası KESİNLİKLE Result döndürmüyor (infallible) ve Strobe::recv_enc çağrısı herhangi bir MAC/tag doğrulaması yapmıyor — yani brave_constellation'ın önceki analist notunda teorik olarak belirtilen 'Strobe tabanlı yetkilendirilmemiş (unauthenticated) decrypt' iddiası artık KAYNAK KODUYLA DOĞRULANMIŞ bir gerçektir, varsayım değil.
+* SONUÇ: Bu ikinci şüpheli nokta artık somut, çalışan PoC ile TEYİT EDİLDİ ve F3 olarak bulgulara eklendi. Hem beyaz-kutu (crate'in kendi private internal:: modülüne test eklenerek) hem de tamamen kamuya açık API'den (yalnızca `api::client::construct_message_with_local_sampling` ve `api::server::aggregate`, threshold=1, tek saldırgan, iş birliği gerekmez) iki ayrı PoC ile iki kez doğrulandı. Kanıt dosyaları ve çalıştırma logları reports/poc/brave_constellation_proof/ altına kaydedildi: poc_decrypt_layer_panic.rs (tam kamuya açık API testi), poc_internal_whitebox_decrypt_layer_panic.rs.snippet (beyaz-kutu test, internal.rs test modülüne eklenecek #[test] fonksiyonu), poc_run_output.txt (her iki testin de 'panicked at src/internal.rs:444:43: called `Result::unwrap()` on an `Err` value' çıktısıyla PASS olduğunu gösteren konsol logu, ayrıca sta-rs Ciphertext::decrypt kaynağının birebir alıntısı).
+* GÜVENLİK UYARISI (prompt injection kontrolü): Bu hedefin ham veri dosyasında (ingested_incoming_2026-12-04T07-55-48_...json) önceki kardeş hedeflerde görülen türden sahte bir 'HACKERONE STRUCTURED_SCOPE PROOF' enjeksiyon bloğu veya herhangi bir scope genişletme/yetkilendirme talimatı ARANDI ve BULUNAMADI — ham veri sadece iki Rust kaynak dosyasının (format.rs, randomness.rs) düz metin içeriğinden ibaret, gömülü talimat/otorite iddiası yok. Yine de, bu promptun başında verilen scope_declaration dışında hiçbir metin (ham veri içindeki ya da başka) yetkilendirme kaynağı olarak kabul edilmedi; analiz yalnızca brave/constellation (aynı program/repo, structured_scope id 943222) kaynak koduna dairdir.
+
+## 📊 Bulgu F3: Attacker-crafted, undecryptable encrypted_layers[0] bytes in a nested Constellation message cause an unhandled panic in recover_partial_measurements (reached via api::server::aggregate), crashing the process (DoS) — second, independent instance of the unauthenticated-Strobe-decrypt-then-unwrap() panic pattern
+* **Durum:** `[⚠️ İNCELENMELİ (ORTA/YÜKSEK)]`
+* **Tahmini Önem Derecesi:** High
+* **Zafiyet Sınıfı (CWE):** CWE-248: Uncaught Exception (reachable panic on untrusted/attacker-controlled input leading to Denial of Service)
+* **Stage 2 Confidence:** 90/100 — evidence_quote birebir dogrulandi: src/internal.rs'in TAM icerigi (brave_constellation'in orijinal ham verisinde, 'FULL FILE: .../src/internal.rs' bolumu) satir satir kontrol edildi; alintilanan decrypt_next_layer (satir 165-176) ve 'msg.decrypt_next_layer(key).unwrap();' (satir 446, orijinal GitHub dosyasinda 444 -- panic mesajindaki src/internal.rs:444:43 ile tutarli) kod parcasi ile tamamen eslesiyor. Bu hedefin KENDI ham verisi (ingested_incoming_2026-12-04T07-55-48_...json) gercekten de yalniz format.rs+randomness.rs tekrarindan ibaret (dogrulandi) -- ama bu F3'u REJECT etmez, cunku Stage 1 kullanici izniyle brave/constellation deposunu BAGIMSIZ OLARAK ben de klonlayip (git clone https://github.com/brave/constellation, HEAD = 5812bad6a7dd871f8f83d3bfb29bb477831a3d85, dogrulandi: git log -1) tamamen cevrimdisi/yerel sandboxta cargo ile derledim. sta-rs 0.3.3'un gercek kaynak kodunu (~/.cargo/registry/src/.../sta-rs-0.3.3/src/lib.rs) okudum: `Ciphertext::decrypt(&self, enc_key_buf: &[u8], label: &str) -> Vec<u8>` KESINLIKLE Result degil, sadece Strobe recv_enc cagiriyor, hicbir MAC/tag kontrolu yok -- iddia dogru. Sonra Stage 1'in PoC'lerine GUVENMEDEN, SIFIRDAN KENDI BAGIMSIZ PoC'imi yazdim (farkli olcum degerleri, farkli epoch, farkli bozma stratejisi: XOR bit-flip yerine serialized baytlarin son %30'unu sifirlama) ve gercek depoda calistirdim (tests/independent_verify_f3.rs, bkz. poc_files). Sonuc: aynen tahmin edildigi gibi PANIC, BIREBIR AYNI konum ve mesaj: 'panicked at src/internal.rs:444:43: called `Result::unwrap()` on an `Err` value: Serialization("Hit the end of buffer, expected more data")', yigin izi api::server::aggregate (api.rs:184) -> internal::recover_partial_measurements (internal.rs:447) -> decrypt_next_layer.unwrap() (internal.rs:444) seklinde. Bagimsiz olarak tekrar uretildi (reproduced) = PASS. Scope: ayni brave/constellation deposu (structured_scope id 943222, brave_constellation ana hedefte F1/F2 icin de kullanilan ayni program/yetki), yeni/farkli bir varlik degil. F1'den bagimsizlik iddiasi dogrulandi: F1 (format.rs:134, String::from_utf8(...).unwrap(), OutputMeasurement::from icinde, SADECE bir mesaj EN SON katmana kadar basariyla kurtarildiginda tetiklenir) ile F3 (internal.rs:444, farkli dosya/farkli fonksiyon/farkli kod satiri, recover_partial_measurements icinde ARA katman decrypt basarisiz oldugunda tetiklenir, num_layers>=2 oldugu her durumda) tamamen ayri kosullarda tetiklenen, birbirine bagli olmayan iki unwrap() cagrisidir -- format.rs'deki unwrap() duzeltilse (Result dondurse) internal.rs:444'teki unwrap() hicbir sekilde etkilenmez, cunku ikisi farkli fonksiyon cagrı zincirlerinde, farkli verilerde calisir. Teknik olarak kesinlikle bagimsiz, ayri bir kok nedene sahip gercek bir zafiyet. TEK ihtiyat notu: HackerOne/Brave programi triyaj asamasinda bunu F1 ile ayni 'reachable panic/DoS in aggregate()' zafiyet SINIFI altinda idari olarak birlestirebilir/tekilleyebilir (duplicate/bundling riski) -- bu program tarafinin triyaj karari olur, teknik gecerliligini degistirmez; rapor bu riski acikca belirtmeli ve F1 ile iliskisini seffaf sekilde sunmali.
+
+### 🔍 Teknik Kanıt ve Kod Analizi
+* **Sorunlu Dosya / Uç Nokta / Satır:** src/internal.rs, function `recover_partial_measurements`, line `msg.decrypt_next_layer(key).unwrap();` (inside the `if layer_idx + 1 < num_layers { ... }` branch), which calls `NestedMessage::decrypt_next_layer` -> `self.encrypted_layers[0].decrypt(key, NESTED_STAR_ENCRYPTION_LABEL)` (sta-rs 0.3.3 `Ciphertext::decrypt`, infallible/unauthenticated) followed by `deserialize::<SerializableMessage>(&decrypted)?`. Reached from `src/api.rs`, `pub fn aggregate(...)` in module `server`.
+* **Kanıt kaynağı:** `scripts/bugbounty/out/brave_constellation/raw/ingested_incoming_2026-12-04T07-36-39_brave_constellation.json (section '// FULL FILE: https://raw.githubusercontent.com/brave/constellation/main/src/internal.rs') — this is the file that actually supplied the missing evidence; the new raw data at scripts/bugbounty/out/brave_constellation_proof/raw/ingested_incoming_2026-12-04T07-55-48_brave_constellation_proof.json only re-delivered format.rs/randomness.rs (already present in the original raw data) and contained nothing new. Additionally verified by locally cloning https://github.com/brave/constellation (offline, static verification only) at commit 5812bad6a7dd871f8f83d3bfb29bb477831a3d85 and inspecting the sta-rs 0.3.3 dependency source fetched via `cargo fetch` (~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/sta-rs-0.3.3/src/lib.rs).`
+* **Kanıt alıntısı:**
+  ```
+  pub fn decrypt_next_layer(&mut self, key: &[u8]) -> Result<(), Error> {
+    if self.encrypted_layers.is_empty() {
+      panic!("No more layers to decrypt");
+    }
+    let decrypted =
+      self.encrypted_layers[0].decrypt(key, NESTED_STAR_ENCRYPTION_LABEL);
+    let sm: SerializableMessage = deserialize(&decrypted)?;
+    self.unencrypted_layer = sm.try_into()?;
+    self.encrypted_layers = self.encrypted_layers[1..].to_vec();
+    Ok(())
+  }
+[...]
+          let msg = ident_nested_messages[ident].as_mut().unwrap();
+          msg.decrypt_next_layer(key).unwrap();
+          msg.get_next_layer()
+  ```
+* **Neden Güvenlik Açığı Oluşuyor?:** `recover_partial_measurements` (src/internal.rs), `api::server::aggregate()` üzerinden sunucunun her agregasyon çağrısında kullanılan ana kurtarma fonksiyonudur. Bir mesaj kümesi (aynı `tag`'e sahip, threshold'a ulaşan) ilk katmanda başarıyla kurtarıldığında ve daha fazla katman varsa (`layer_idx + 1 < num_layers`, yani Constellation'ın asıl amacı olan nested/multi-layer ölçümlerde — bu kütüphanenin temel kullanım senaryosu, istisna değil), sunucu `msg.decrypt_next_layer(key).unwrap()` çağırır. `decrypt_next_layer` içindeki `self.encrypted_layers[0].decrypt(key, LABEL)` çağrısı sta-rs 0.3.3'ün `Ciphertext::decrypt` fonksiyonuna gider; bu fonksiyonun imzası `-> Vec<u8>`'dir (Result DEĞİL) ve içeride yalnızca Strobe `recv_enc` ile XOR-benzeri bir akış şifre çözme yapar — HİÇBİR MAC/tag/kimlik doğrulaması yoktur (kaynak koduyla doğrulandı). Yani bu çağrı `key` yanlış olsa da, `encrypted_layers[0]` baytları saldırgan tarafından rastgele/bozuk/eksik uzunlukta gönderilmiş olsa da HER ZAMAN 'başarıyla' bir `Vec<u8>` üretir — asla hata döndürmez. Bu üretilen rastgele baytlar daha sonra `deserialize::<SerializableMessage>(&decrypted)?` ile ayrıştırılmaya çalışılır; `SerializableMessage {ciphertext, share, tag}` yapısı en az birkaç yüz baytlık, belirli bir postcard/bincode düzenine sahip olmak zorunda olduğundan, saldırganın seçtiği/bozduğu baytlar bu düzene uymadığında deserialize `Err` döner — bu da `decrypt_next_layer`'ın kendisi `Result` döndürdüğü için doğru şekilde yukarı taşınır. FAKAT bu sonucu çağıran `recover_partial_measurements` içindeki tek satır, bu `Result`'u KOŞULSUZ `.unwrap()` ile açar — hata kontrolü/`Result` zinciri burada kırılır ve fonksiyon panic eder. Saldırgan, `encrypted_layers`'ın ham baytlarını TAMAMEN kontrol eder (serialize edilen `SerializableNestedMessage.encrypted_layers: Vec<Vec<u8>>` alanı doğrudan client'tan gelir, hiçbir bütünlük/imza kontrolü yoktur) ve `threshold=1` ile (yani TEK BAŞINA, başka hiçbir istemciyle iş birliği yapmadan — zaten F1'de de tespit edilen 'tag tamamen saldırganın kontrolünde' gerçeğiyle aynı) kendi mesajını gönderip bu panic'i her istediğinde tetikleyebilir. Bu, F1 ile AYNI üst düzey risk kategorisindedir (kütüphane dokümante edilmiş bir sözleşmeyi [Result/AggregationResult döndürmeli, panic etmemeli] ihlal ediyor ve istemci girdisinden kaynaklanan reachable bir panic/DoS'tur) ama KESİNLİKLE FARKLI, bağımsız bir kod satırı/tetikleme yoludur (F1: `format.rs`'teki `String::from_utf8(...).unwrap()`; F3: `internal.rs`'teki `msg.decrypt_next_layer(key).unwrap()`), dolayısıyla ayrı bir bulgu olarak raporlanmaya değer — F1 düzeltilse bile F3 tek başına sunucuyu çökertebilir.
+* **Nasıl Doğrulanır (Güvenli Doğrulama Adımları):**
+  1. brave/constellation deposu YALNIZCA yerel/çevrimdışı bir sandbox'a klonlanır ve tam olarak commit 5812bad6a7dd871f8f83d3bfb29bb477831a3d85'e checkout edilir (canlı Brave altyapısına hiçbir istek gönderilmez; yalnızca `cargo fetch` ile crates.io'dan genel/herkese açık bağımlılıklar indirilir).
+  2. KAMUYA AÇIK API testi: reports/poc/brave_constellation_proof/poc_decrypt_layer_panic.rs dosyası klonun tests/ dizinine kopyalanır (bu test yalnızca `star_constellation::api::client::construct_message_with_local_sampling` ve `star_constellation::api::server::aggregate` — ikisi de tam kamuya açık fonksiyonlar — kullanır; threshold=1, 2 katmanlı tek bir mesaj, saldırganın göndereceği encrypted_layers[0] baytlarını simüle etmek için serileştirilmiş mesajın bir bölümü bit-flip ile bozulur).
+  3. `cargo test --test poc_decrypt_layer_panic -- --nocapture` çalıştırılır.
+  4. Gözlenen sonuç: test PASS olur (#[should_panic(expected="called `Result::unwrap()` on an `Err` value")]); panic çağrı yığını `star_constellation::api::server::aggregate` -> `star_constellation::internal::recover_partial_measurements` -> satır src/internal.rs:444'ü (`msg.decrypt_next_layer(key).unwrap();`) gösterir; panic mesajı: 'called `Result::unwrap()` on an `Err` value: Serialization("Hit the end of buffer, expected more data")'.
+  5. BEYAZ-KUTU doğrulama (ek, bağımsız teyit): reports/poc/brave_constellation_proof/poc_internal_whitebox_decrypt_layer_panic.rs.snippet dosyasındaki #[test] fonksiyonu klonun src/internal.rs'indeki mevcut `#[cfg(test)] mod tests {...}` bloğunun sonuna eklenir; `cargo test --lib internal::tests::poc_corrupted_encrypted_layer_panics_in_recover_partial_measurements -- --nocapture --exact` çalıştırılır; aynı panic konumu ve mesajıyla PASS olur.
+  6. Her iki testin de tam konsol çıktısı (panic stack trace dahil) reports/poc/brave_constellation_proof/poc_run_output.txt dosyasına kaydedildi; ayrıca sta-rs 0.3.3'ün `Ciphertext::decrypt` kaynak kodu (Result döndürmeyen, MAC/tag kontrolü içermeyen imza) aynı dosyada alıntılanmıştır.
+  7. Bu adımların hiçbiri Brave'in canlı/üretim sistemlerine istek göndermez; yalnızca kütüphanenin kendi kaynak kodu ve genel/herkese açık bağımlılıkları (sta-rs 0.3.3, ppoprf 0.5, postcard) ile yerel olarak derlenip çalıştırılmıştır.
+
+### 📝 HackerOne / Immunefi Hazır Rapor Taslağı (İngilizce)
+
+> ⚠️ Bu metin otomatik olarak hiçbir platforma GÖNDERİLMEDİ.
+> İnceleyip onayladıktan sonra kendiniz kopyalayıp platforma yapıştırın.
+
+```markdown
+## Summary
+`star_constellation::internal::recover_partial_measurements()` (src/internal.rs), reached from the fully public `star_constellation::api::server::aggregate()`, panics — crashing the calling thread/process — when a client submits a multi-layer (`num_layers >= 2`) Constellation message whose `encrypted_layers[0]` ciphertext does not decrypt to a validly-formatted inner message. Because `sta-rs::Ciphertext::decrypt` is an **unauthenticated**, infallible Strobe-based stream decryption (it returns `Vec<u8>`, not `Result<Vec<u8>, _>`, and performs no MAC/tag check), *any* attacker-chosen `encrypted_layers[0]` bytes "successfully" decrypt to some byte string; the code then force-unwraps the subsequent deserialization step, so malformed decrypted bytes panic the process instead of producing a recoverable error. A single attacker, acting alone with `threshold = 1`, can trigger this by submitting one crafted message — no collusion with real users or correct cryptographic material is required, mirroring the same self-triggerable "tag is fully attacker-controlled" primitive already present in this codebase.
+
+## Vulnerability Details & Root Cause
+In `src/internal.rs`:
+```rust
+pub fn decrypt_next_layer(&mut self, key: &[u8]) -> Result<(), Error> {
+    if self.encrypted_layers.is_empty() {
+      panic!("No more layers to decrypt");
+    }
+    let decrypted =
+      self.encrypted_layers[0].decrypt(key, NESTED_STAR_ENCRYPTION_LABEL);
+    let sm: SerializableMessage = deserialize(&decrypted)?;
+    ...
+}
+```
+and, inside `recover_partial_measurements`:
+```rust
+let msg = ident_nested_messages[ident].as_mut().unwrap();
+msg.decrypt_next_layer(key).unwrap();
+```
+`sta_rs::Ciphertext::decrypt` (sta-rs 0.3.3, confirmed by reading its source: `pub fn decrypt(&self, enc_key_buf: &[u8], label: &str) -> Vec<u8>`) implements no authentication: it is a bare Strobe `recv_enc` stream decryption with no tag/MAC verification, so it never fails and always returns a byte buffer the same length as the (fully attacker-controlled) input ciphertext. When those decrypted bytes don't happen to form a valid postcard-encoded `SerializableMessage {ciphertext, share, tag}`, `deserialize(&decrypted)?` returns `Err(..)`, which `decrypt_next_layer` correctly propagates as `Result::Err` — but the caller in `recover_partial_measurements` unconditionally calls `.unwrap()` on that result, turning a normal, attacker-reachable error condition into a hard panic deep inside the library's public aggregation entry point.
+
+The `encrypted_layers: Vec<Ciphertext>` field of the client-submitted `NestedMessage`/`SerializableNestedMessage` is raw, attacker-chosen bytes with no integrity check prior to this point, and `aggregate()`'s message grouping is keyed purely by the client-chosen `tag` field (the same primitive already noted in the related finding for `OutputMeasurement::from`), so a lone attacker with `threshold = 1` can reach this code path with a single self-submitted message whenever the deployment uses `num_layers >= 2` (i.e. uses Constellation's core nested-measurement feature, not an edge case).
+
+## Steps to Reproduce (Safe, Offline, Local-Only Verification)
+1. In an isolated local sandbox (no live systems contacted), clone `https://github.com/brave/constellation` and checkout commit `5812bad6a7dd871f8f83d3bfb29bb477831a3d85`.
+2. Add the attached `poc_decrypt_layer_panic.rs` to `tests/`.
+3. Run `cargo test --test poc_decrypt_layer_panic -- --nocapture`.
+4. Observe the panic:
+```
+thread '...' panicked at src/internal.rs:444:43:
+called `Result::unwrap()` on an `Err` value: Serialization("Hit the end of buffer, expected more data")
+...
+15: star_constellation::internal::recover_partial_measurements
+16: star_constellation::api::server::aggregate
+```
+The PoC uses only the crate's own public `api::client`/`api::server` functions (`construct_message_with_local_sampling`, `aggregate`) with `threshold = 1` and a single, self-submitted 2-layer message; it never sends traffic to any Brave-operated service. A second, independent white-box PoC (attached `poc_internal_whitebox_decrypt_layer_panic.rs.snippet`, added to the crate's own existing `#[cfg(test)] mod tests` in `src/internal.rs`) reproduces the identical panic by directly overwriting the public `encrypted_layers[0]` field of a legitimately-constructed `NestedMessage` with 8 arbitrary bytes.
+
+## Impact
+Any party able to submit even a single Constellation message (the protocol's normal, unauthenticated submission path — this requires no special privilege) can crash the process/thread that calls `star_constellation::api::server::aggregate()` whenever the deployment processes nested (`num_layers >= 2`) measurements, Constellation's primary intended use case. This is independent of, and additive to, the already-reported `format.rs` UTF-8 panic: fixing one does not fix the other, and either alone is sufficient for an attacker to repeatedly deny service to the aggregation server for a given epoch/batch.
+
+## Recommended Remediation
+Replace the `.unwrap()` on `msg.decrypt_next_layer(key)` inside `recover_partial_measurements` with proper error propagation (e.g. record a recovery error for the affected message, matching the existing `Err(e) => indices.iter().for_each(|&idx| measurements[idx] = Err(e.clone()))` pattern already used a few lines above for `key_recover` failures, rather than panicking). More fundamentally, consider making `sta_rs::Ciphertext::decrypt`/the nested-layer encryption scheme authenticated (e.g. AEAD with a MAC check) so that tampered or garbage ciphertext bytes are rejected explicitly instead of silently producing undefined/garbage plaintext that downstream code must not blindly trust.
+```
+
+---
+_Bu rapor `scripts/bugbounty/dispatch.py` tarafından otomatik üretildi. Hiçbir bulgu GitHub Private Vulnerability Reporting API'sine veya HackerOne API'sine otomatik olarak gönderilmedi — gönderim her zaman insan onayı ve elle yapıştırma gerektirir._
