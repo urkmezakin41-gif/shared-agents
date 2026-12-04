@@ -1,0 +1,66 @@
+=== commit ===
+5812bad6a7dd871f8f83d3bfb29bb477831a3d85 2026-02-04 13:53:54 -0800
+
+=== sta-rs Ciphertext::decrypt (confirms unauthenticated/infallible Strobe decrypt) ===
+// The `Ciphertext` struct holds the symmetrically encrypted data that
+// corresponds to the concatenation of `Measurement` and any optional
+// `AssociatedData`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ciphertext {
+  bytes: Vec<u8>,
+}
+impl Ciphertext {
+  pub fn new(enc_key_buf: &[u8], data: &[u8], label: &str) -> Self {
+    let mut s = Strobe::new(label.as_bytes(), SecParam::B128);
+    s.key(enc_key_buf, false);
+    let mut x = vec![0u8; data.len()];
+    x.copy_from_slice(data);
+    s.send_enc(&mut x, false);
+
+    Self { bytes: x.to_vec() }
+  }
+
+  pub fn decrypt(&self, enc_key_buf: &[u8], label: &str) -> Vec<u8> {
+    let mut s = Strobe::new(label.as_bytes(), SecParam::B128);
+    s.key(enc_key_buf, false);
+    let mut m = vec![0u8; self.bytes.len()];
+    m.copy_from_slice(&self.bytes);
+    s.recv_enc(&mut m, false);
+    m
+  }
+
+  pub fn to_bytes(&self) -> Vec<u8> {
+    self.bytes.clone()
+  }
+
+  pub fn from_bytes(bytes: &[u8]) -> Ciphertext {
+    Self {
+      bytes: bytes.to_vec(),
+    }
+  }
+}
+
+=== 1) white-box test: cargo test --lib internal::tests::poc_corrupted_encrypted_layer_panics_in_recover_partial_measurements -- --nocapture --exact ===
+thread 'internal::tests::poc_corrupted_encrypted_layer_panics_in_recover_partial_measurements' (2237) panicked at src/internal.rs:444:43:
+called `Result::unwrap()` on an `Err` value: Serialization("Hit the end of buffer, expected more data")
+test internal::tests::poc_corrupted_encrypted_layer_panics_in_recover_partial_measurements - should panic ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 22 filtered out; finished in 0.11s
+
+=== 2) public-API-only test: cargo test --test poc_decrypt_layer_panic -- --nocapture ===
+thread 'poc_public_api_aggregate_panics_on_corrupted_encrypted_layer' (2247) panicked at src/internal.rs:444:43:
+called `Result::unwrap()` on an `Err` value: Serialization("Hit the end of buffer, expected more data")
+   4: star_constellation::internal::recover_partial_measurements::{closure#4}
+   5: core::iter::adapters::map::map_fold::<usize, star_constellation::internal::IdentMessage, (), star_constellation::internal::recover_partial_measurements::{closure#4}, core::iter::traits::iterator::Iterator::for_each::call<star_constellation::internal::IdentMessage, <alloc::vec::Vec<star_constellation::internal::IdentMessage>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>::{closure#0}>::{closure#0}>::{closure#0}
+   6: <core::ops::range::Range<usize> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::adapters::map::map_fold<usize, star_constellation::internal::IdentMessage, (), star_constellation::internal::recover_partial_measurements::{closure#4}, core::iter::traits::iterator::Iterator::for_each::call<star_constellation::internal::IdentMessage, <alloc::vec::Vec<star_constellation::internal::IdentMessage>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>::{closure#0}>::{closure#0}>::{closure#0}>
+   7: <core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}> as core::iter::traits::iterator::Iterator>::fold::<(), core::iter::traits::iterator::Iterator::for_each::call<star_constellation::internal::IdentMessage, <alloc::vec::Vec<star_constellation::internal::IdentMessage>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>::{closure#0}>::{closure#0}>
+   8: <core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}> as core::iter::traits::iterator::Iterator>::for_each::<<alloc::vec::Vec<star_constellation::internal::IdentMessage>>::extend_trusted<core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>::{closure#0}>
+   9: <alloc::vec::Vec<star_constellation::internal::IdentMessage>>::extend_trusted::<core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>
+  10: <alloc::vec::Vec<star_constellation::internal::IdentMessage> as alloc::vec::spec_extend::SpecExtend<star_constellation::internal::IdentMessage, core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>>::spec_extend
+  11: <alloc::vec::Vec<star_constellation::internal::IdentMessage> as alloc::vec::spec_from_iter_nested::SpecFromIterNested<star_constellation::internal::IdentMessage, core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>>::from_iter
+  12: <alloc::vec::Vec<star_constellation::internal::IdentMessage> as alloc::vec::spec_from_iter::SpecFromIter<star_constellation::internal::IdentMessage, core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>>::from_iter
+  13: <alloc::vec::Vec<star_constellation::internal::IdentMessage> as core::iter::traits::collect::FromIterator<star_constellation::internal::IdentMessage>>::from_iter::<core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}>>
+  14: <core::iter::adapters::map::Map<core::ops::range::Range<usize>, star_constellation::internal::recover_partial_measurements::{closure#4}> as core::iter::traits::iterator::Iterator>::collect::<alloc::vec::Vec<star_constellation::internal::IdentMessage>>
+  15: star_constellation::internal::recover_partial_measurements
+  16: star_constellation::api::server::aggregate
+test poc_public_api_aggregate_panics_on_corrupted_encrypted_layer - should panic ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
