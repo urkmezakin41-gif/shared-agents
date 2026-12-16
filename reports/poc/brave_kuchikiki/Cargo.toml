@@ -1,0 +1,16 @@
+[package]
+name = "kuchikiki_poc"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kuchikiki"
+path = "src/lib.rs"
+
+[dependencies]
+html5ever = "0.26.0"
+indexmap = "2"
+
+[[bin]]
+name = "stack_overflow_poc"
+path = "src/bin/stack_overflow_poc.rs"
