@@ -1,3 +1,6 @@
 # Taramaların ham çıktısı: üçüncü taraf verisi/HTML/JS içerebilir, repoya
 # commitlenmez. Yalnızca analiz edilmiş rapor (reports/RAPOR_*.md) commitlenir.
 scripts/bugbounty/out/
+
+# Yerel PoC derleme çıktıları (binary/cache) — yalnızca PoC kaynak dosyaları commitlenir.
+reports/poc/*/target/
