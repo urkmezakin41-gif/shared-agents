@@ -1,0 +1,28 @@
+Stage 2 (skeptical-triager) independent re-derivation, run separately from
+Stage 1's PoC, using a different drain model to avoid merely re-running
+Stage 1's exact script: instead of "never drain" the destination side, this
+version partially drains 256 bytes per select-loop turn (closer analogue of
+a real write_buf() hitting a small/slow TCP receive window, i.e. a genuine
+slow-loris style slow reader), to confirm growth is unbounded even when the
+peer IS draining, just slowly/partially -- which is the actual attack
+scenario described in F1 (not merely "never write at all").
+
+Toolchain: rustc 1.97.0, cargo 1.97.0, bytes 1.12.2, tokio 1.54.1 (same
+bytes/tokio read_buf/write_buf API surface as brave/vsock-relay's
+Cargo.toml bytes = "1.6"/"1.11").
+
+Command: cargo run --release
+
+Output:
+turns = 8
+configured buffer_size = 8192
+max buffered length seen = 817152
+max capacity seen = 1046528
+growth factor = 127.8x
+
+Conclusion: confirms Stage 1's finding (F1) independently. BytesMut::with_capacity(buffer_size)
+is only an initial allocation; read_buf() keeps growing it regardless of how much
+unflushed data remains when the consumer (write_buf) only partially drains per call --
+exactly RelayTask::run()'s mechanics in brave/vsock-relay src/main.rs. No network
+or live-target contact was made; this is a fully isolated, in-process (tokio::io::duplex)
+repro.

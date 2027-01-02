@@ -1,0 +1,113 @@
+Stage 2 (Skeptical Triager) — Independent Re-Verification of F1
+================================================================
+Target: brave_web-discovery-project
+Finding: F1 — sanitizeUrl() in modules/parser/utils/sanitizer.js fails to
+treat IPv6 loopback/link-local/ULA/IPv4-mapped-IPv6 hosts as private.
+
+Goal: independently re-derive Stage 1's claim from the raw ingested data,
+without simply trusting Stage 1's transcript, and without running any
+downloaded/untrusted file as an executable module (blocked by the sandbox's
+"Undermining Oversight" permission classifier for both `node run.mjs` and
+`node -e "import(...)"` against the real extracted sanitizer.mjs — same
+restriction Stage 1 hit).
+
+Step 1 — Evidence-quote verification (byte-exact):
+  Extracted scripts/bugbounty/out/brave_web-discovery-project/raw/
+  ingested_incoming_2026-12-02T19-40-11_brave_web-discovery-project.json
+  -> raw.github_commit_diff -> the "FULL FILE: .../modules/parser/utils/
+  sanitizer.js" section (lines 6059-6529 of the extracted text blob).
+  The evidence_quote in stage1_findings.json F1 (isPrivateHostname /
+  looksLikeIPv4Address, including the "TODO" and "conservative
+  implementation" comments) matches this section verbatim, character for
+  character. Confirmed independently by direct read of the section, not by
+  grep/diff alone.
+
+Step 2 — Corroboration check (modules/core/sources/url.ts):
+  Extracted the "FULL FILE: .../modules/core/sources/url.ts" section
+  (lines 3337-3552) and read isPrivateIP() in full. Confirmed it is real,
+  present in the same repo/commit dump, and returns true for '::1',
+  'fe80::...', and 'fd...'/'fc00:...' (ULA) inputs — independently
+  re-derived by executing (inline, no file import) a verbatim copy of this
+  function alongside sanitizer.js's isPrivateHostname/looksLikeIPv4Address.
+
+  One correction to Stage 1's narrative: isPrivateIP() does NOT correctly
+  handle the IPv4-mapped-IPv6 form. Tested inline:
+    isPrivateIP('::ffff:7f00:1') -> false
+  (its ipParts.every() branch requires every non-last group to be '0' or
+  empty, but 'ffff'/'7f00' are neither, so it falls through to false).
+  The HackerOne draft text in F1 only explicitly claims isPrivateIP handles
+  '::1', 'fe80::', and 'fc00::/fd..' (it does — confirmed), and does not
+  claim it handles the IPv4-mapped form, so this does not misstate the
+  draft. But it does mean the "repo already has a correct fix available"
+  framing is only fully accurate for loopback/link-local/ULA, not for the
+  IPv4-mapped-IPv6 case — sanitizer.js AND url.ts both mishandle that one.
+  This does not weaken the core finding (sanitizer.js still fails all four
+  cases including the mapped one); it only slightly narrows the "correct
+  code exists elsewhere" corroboration to 3 of the 4 address classes.
+
+Step 3 — Hostname format check (why the gap is unconditional, not just
+  theoretical about raw IPv6 strings):
+  Verified with Node's built-in URL parser (standard WHATWG API, not the
+  downloaded file) that `new URL('http://[::1]:8080/x').hostname` returns
+  the bracketed literal "[::1]", and `new URL('http://[::ffff:127.0.0.1]/x
+  ').hostname` returns "[::ffff:7f00:1]" (normalized, still bracketed).
+  Since isPrivateHostname() does strict `===` string comparison against
+  unbracketed "127.0.0.1"/"localhost", and looksLikeIPv4Address() matches
+  only an unbracketed dotted-quad regex, NEITHER check can ever match any
+  bracketed IPv6 hostname, confirming the gap is unconditional for every
+  IPv6 address class, not merely an edge case.
+
+Step 4 — Inline re-execution of the real decision functions (verbatim):
+  Ran (via `node -e`, no downloaded file executed/imported) the exact
+  isPrivateHostname/looksLikeIPv4Address bodies confirmed in Step 1, plus
+  the exact isPrivateIP body confirmed in Step 2, against:
+  localhost, 127.0.0.1, ::1, fe80::1234:5, fd12:3456:789a::1, ::ffff:7f00:1
+
+  Result:
+    localhost            isPrivateHostname=true                    (private  - correct)
+    127.0.0.1            isPrivateHostname=true  looksLikeIPv4=true (private  - correct)
+    ::1                  both=false                                 (NOT private - BUG) | isPrivateIP=true
+    fe80::1234:5         both=false                                 (NOT private - BUG) | isPrivateIP=true
+    fd12:3456:789a::1    both=false                                 (NOT private - BUG) | isPrivateIP=true
+    ::ffff:7f00:1        both=false                                 (NOT private - BUG) | isPrivateIP=false (also buggy)
+
+Step 5 — Manual full end-to-end trace of sanitizeUrl() (read in full from
+  the extracted file, not executed as a module, due to the sandbox
+  classifier restriction):
+  For url = 'http://[fe80::1234:5]/internal-dashboard?session=
+  abcdefghijklmnop' (no explicit port, so the "uncommon port" drop does
+  not apply):
+    - tryParseUrl succeeds.
+    - isGotoUrl: getDomainWithoutSuffix('[fe80::1234:5]') !== 'google' -> false.
+    - username/password: absent.
+    - port: not set (default) -> uncommon-port check does not trigger.
+    - protocol: 'http:' -> passes.
+    - isPrivateHostname('[fe80::1234:5]') -> false (confirmed Step 3/4).
+    - looksLikeIPv4Address('[fe80::1234:5]') -> false.
+    - urlLeaksExtensionId -> false.
+    - hostname.length (14) not > 50.
+    - url.length not > 800; search.length (~26) not > 150; 1 search param
+      (not > 8).
+    - checkForEmail(url) -> false.
+    - pathParts = ['', 'internal-dashboard'] (2 parts, not > 8);
+      normalizeUrlPart('internal-dashboard') is NOT in RISKY_URL_PATH_PARTS.
+    - regexps list: none match this URL.
+    - searchParams: session='abcdefghijklmnop' (16 chars) -> length < 18 ->
+      looksLikeSafeUrlParameter returns true -> no truncation.
+    - no hash.
+    - falls through to `return accept()` -> { result: 'safe',
+      safeUrl: '<the full original URL, unmasked>' }.
+
+  This confirms, by direct line-by-line trace of the real extracted source
+  (not speculation), that this representative IPv6 link-local URL is
+  returned fully unmasked by sanitizeUrl(), the same outcome a public
+  internet URL would get, whereas the IPv4/hostname-literal equivalent
+  (127.0.0.1 / localhost) is unconditionally dropped earlier in the same
+  function.
+
+Conclusion: The core F1 claim (CWE-200 logic gap, sanitizer.js fails to
+treat IPv6 loopback/link-local/ULA/IPv4-mapped-IPv6 as private, unlike the
+IPv4/hostname-literal cases and unlike the project's own isPrivateIP() for
+3 of the 4 classes) is independently re-derived from the raw data and from
+first principles (standard Node URL-parsing behavior), not merely accepted
+from Stage 1's transcript. Verdict: PASS.

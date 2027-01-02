@@ -1,0 +1,54 @@
+Stage 2 (skeptical-triager) independent re-verification log
+Target: brave_constellation
+Date: 2026-12-04
+
+Method: Reconstructed the brave/constellation source tree (src/api.rs,
+src/format.rs, src/internal.rs, src/lib.rs, src/randomness.rs,
+src/util.rs) byte-for-byte from the embedded "FULL FILE" sections in
+scripts/bugbounty/out/brave_constellation/raw/ingested_incoming_2026-12-04T07-36-39_brave_constellation.json
+(no network access, no live system contacted). Built it as a local
+Cargo crate against the real sta-rs 0.3.3 / ppoprf 0.5.0 crates, which
+were already present in the local offline cargo registry cache
+(~/.cargo/registry), using `cargo build/test --offline`. Copied Stage
+1's existing PoC files from reports/poc/brave_constellation/
+(poc_nonutf8_panic.rs, poc_proof_bypass.rs) into tests/ unmodified and
+ran them.
+
+== F1: poc_nonutf8_panic.rs ==
+Result: PASS (panic reproduced), byte-identical to Stage 1's reported
+stack trace:
+
+  thread 'non_utf8_measurement_panics_aggregation_server' panicked at
+  src/format.rs:134:58:
+  called `Result::unwrap()` on an `Err` value: FromUtf8Error { bytes:
+  [255, 254, 0, 1], ... }
+  ...
+  4: <star_constellation::format::OutputMeasurement as
+     core::convert::From<...>>::from at ./src/format.rs:134:58
+  5: star_constellation::api::server::aggregate at ./src/api.rs:194:22
+  test non_utf8_measurement_panics_aggregation_server - should panic ... ok
+
+Confirms: client::construct_message_with_local_sampling (self-collusion,
+single identity submitting `threshold` copies of one non-UTF8
+measurement, no real randomness server round trip needed) + aggregate()
+reliably panics the server-side call with no catch_unwind boundary.
+
+== F2: poc_proof_bypass.rs ==
+Result: PASS (fail-open reproduced):
+
+  VULNERABLE: finalize_response returned Ok(..) for an unverified
+  (proof: None) evaluation while a verification_key was supplied: true
+  test missing_proof_silently_bypasses_verification ... ok
+
+Confirms: RequestState::finalize_response(), called directly (bypassing
+the example client::construct_message wrapper's symmetric
+proof/verification_key presence check entirely), accepts an
+Evaluation{output: <forged point>, proof: None} as valid when a real
+verification_key (Some(pk)) was supplied, due to the
+`result.proof.is_some() && !verify(...)` short-circuit.
+
+Conclusion: Both findings are not merely "plausible from reading the
+code" -- they were independently re-derived and mechanically
+reproduced against the real, byte-identical upstream source and real
+cryptographic dependencies in an isolated local sandbox, with no
+reliance on Stage 1's narrative claims alone.
